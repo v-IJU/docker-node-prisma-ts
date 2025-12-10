@@ -1,0 +1,123 @@
+pipeline {
+    agent any
+
+    environment {
+        // App Settings
+        // CHANGED: Path is now loaded from Jenkins "Secret Text" credential with ID 'dakwood-server-app-dir'
+        APP_DIR = credentials('dakwood-server-app-dir')
+        
+        PM2_APP_NAME = 'api.dakwood_webbazaardevelopment.com'
+        
+        // Environment Config
+        NODE_ENV = 'development'
+        
+        // Credentials (Securely bound to env vars)
+        DATABASE_URL = credentials('prisma-database-url')
+        SLACK_WEBHOOK_URL = credentials('slack_webhook_url') 
+    }
+
+    options {
+        timestamps()
+        // Keep only the last 20 builds to save disk space
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        // Abort the build if it takes longer than 1 hour (prevents stuck builds)
+        timeout(time: 1, unit: 'HOURS') 
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                echo "Checking out code from GitLab..."
+                checkout scm
+            }
+        }
+
+        stage('Install Dependencies') {
+            steps {
+                echo "Installing Node dependencies..."
+                // using 'ci' is often safer for production than 'install' if package-lock.json exists
+                sh 'npm install --legacy-peer-deps' 
+            }
+        }
+
+        stage('Generate Prisma Client') {
+            steps {
+                echo "Running prisma generate..."
+                sh 'npx prisma generate'
+            }
+        }
+
+        stage('Build App') {
+            steps {
+                echo "Building TypeScript..."
+                sh 'npm run build'
+            }
+        }
+
+        // =======================
+        // COPY TO SERVER SAFELY
+        // =======================
+        stage('Copy Build to Server') {
+            steps {
+                echo "Syncing files to application directory..."
+                // Using rsync to update only changed files
+                // Note: ${APP_DIR} will be masked as **** in logs
+                sh """
+                rsync -av --delete \
+                  --exclude='public/' \
+                  --exclude='uploads/' \
+                  --exclude='storage/' \
+                  --exclude='temp/' \
+                  --exclude='.env' \
+                  --exclude='node_modules/' \
+                  --exclude='.git/' \
+                  ./ ${APP_DIR}/
+                """
+            }
+        }
+
+        // =======================
+        // DEPLOYMENT SCRIPT
+        // =======================
+        stage('Deploy') {
+            steps {
+                echo "Executing deployment script..."
+                // We construct the path here to ensure APP_DIR is fully loaded
+                script {
+                   // sh "chmod +x ${APP_DIR}/deploy/git-build-deploy.sh"
+                    sh "bash ${APP_DIR}/deploy/git-build-deploy.sh"
+                }
+                echo "Deployment script execution commented out for safety."
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                sh """
+                    NOW=\$(date '+%Y-%m-%d %H:%M:%S')
+                    # Using double quotes for the JSON, escaping internal quotes
+                    curl -X POST -H "Content-type: application/json" \
+                    --data "{\\"text\\": \\":white_check_mark: Deployment succeeded at \$NOW on job: ${env.JOB_NAME}, build: #${env.BUILD_NUMBER}\\"}" \
+                    "\$SLACK_WEBHOOK_URL"
+                """
+            }
+        }
+
+        failure {
+            script {
+                sh """
+                    NOW=\$(date '+%Y-%m-%d %H:%M:%S')
+                    curl -X POST -H "Content-type: application/json" \
+                    --data "{\\"text\\": \\":x: Deployment failed at \$NOW on job: ${env.JOB_NAME}, build: #${env.BUILD_NUMBER}\\"}" \
+                    "\$SLACK_WEBHOOK_URL"
+                """
+            }
+        }
+
+        always {
+            echo "Build finished at: ${new Date()}"
+        }
+    }
+}

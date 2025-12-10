@@ -1,0 +1,485 @@
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/lib/generated/prisma"
+}
+
+// ----------------------------------------------------
+// I. CORE ENTITIES (ADMIN/STAFF IDENTITY & ROLES)
+// ----------------------------------------------------
+
+//
+// USER TABLE (ADMINS, MANAGERS, VENDORS, STAFF ONLY)
+//
+model User {
+  id       Int     @id @default(autoincrement())
+  name     String
+  email    String  @unique
+  password String // Hashed password for Admin Panel login
+  phone    String?
+  isActive Boolean @default(true) @map("is_active")
+
+  // PROFILE IMAGE LINK (Direct Foreign Key)
+  profileImageId Int?  @unique @map("profile_image_id")
+  profileImage   File? @relation("UserProfileImage", fields: [profileImageId], references: [id])
+
+  // Relations
+  roles         UserRole[] // M:M link for Role-Based Access Control
+  uploadedFiles File[]     @relation("Uploader") // Files uploaded by this user
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+//
+// ROLES TABLE (Defines user types for the Admin Panel)
+//
+model Role {
+  id          Int     @id @default(autoincrement())
+  name        String  @unique // e.g., "Manager", "Vendor"
+  description String?
+
+  // Relations
+  users          UserRole[]
+  RolePermission RolePermission[] // M:M link to Permissions
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("roles")
+}
+
+//
+// USER ROLES PIVOT (M:M between User and Role)
+//
+model UserRole {
+  id Int @id @default(autoincrement())
+
+  userId Int @map("user_id")
+  roleId Int @map("role_id")
+
+  user User @relation(fields: [userId], references: [id])
+  role Role @relation(fields: [roleId], references: [id])
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, roleId])
+  @@map("user_roles")
+}
+
+// Module Table
+
+model Module {
+  id          Int     @id @default(autoincrement())
+  name        String  @unique
+  description String?
+
+  permisson Permission[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("modules")
+}
+
+//
+// PERMISSION TABLE (Individual access actions)
+//
+model Permission {
+  id          Int    @id @default(autoincrement())
+  name        String @unique // e.g., "product.create", "user.delete"
+  description String
+
+  // Foreign key to Module (each Permission belongs to one Module)
+  moduleId Int
+  module   Module @relation(fields: [moduleId], references: [id])
+
+  RolePermission RolePermission[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("permissions")
+}
+
+//
+// ROLE PERMISSIONS PIVOT (M:M between Role and Permission)
+//
+model RolePermission {
+  id           Int @id @default(autoincrement())
+  roleId       Int @map("role_id")
+  permissionId Int @map("permission_id")
+
+  role       Role       @relation(fields: [roleId], references: [id])
+  permission Permission @relation(fields: [permissionId], references: [id])
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// ----------------------------------------------------
+// II. CUSTOMER IDENTITY (WEBSITE USERS ONLY)
+// ----------------------------------------------------
+
+//
+// CUSTOMER TABLE (Website users who access /api)
+//
+model Customer {
+  id Int @id @default(autoincrement())
+
+  // Auth credentials for Website Login
+  email    String @unique // Customer's unique email
+  password String // Hashed password for website login
+
+  // Profile fields
+  name              String
+  phone             String?
+  isActive          Boolean @default(true) @map("is_active")
+  preferredLanguage String  @default("en") @map("preferred_language")
+  marketingConsent  Boolean @default(false) @map("marketing_consent")
+
+  // PROFILE IMAGE LINK (Direct Foreign Key)
+  profileImageId Int?  @unique @map("profile_image_id")
+  profileImage   File? @relation("CustomerProfileImage", fields: [profileImageId], references: [id])
+
+  // Relations
+  reviews   Review[]   @relation("CustomerReviews")
+  wishlists Wishlist[] @relation("CustomerWishlists")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("customers")
+}
+
+// ----------------------------------------------------
+// III. CATALOG (PRODUCT, CATEGORY, TAG)
+// ----------------------------------------------------
+
+//
+// CATEGORY (Multilingual Names via JSON)
+//
+model Category {
+  id       Int    @id @default(autoincrement())
+  name     Json // e.g., {"en": "Electronics", "ar": "إلكترونيات"}
+  slug     String @unique
+  parentId Int?   @map("parent_id")
+
+  // Recursive Relation
+  parent   Category?  @relation("CategoryToParent", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryToParent")
+
+  categoryFilter CategoryAttribute[]
+
+  // Product Relations
+  products       Product[]
+  productVariant ProductVariant[]
+  attributeValue AttributeValue[]
+
+  // Global File Storage
+  files FileAssociation[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("categories")
+}
+
+//
+// TAG (Multilingual Names via JSON)
+//
+model Tag {
+  id   Int  @id @default(autoincrement())
+  name Json @unique // e.g., {"en": "Best Seller", "ar": "الأكثر مبيعًا"}
+
+  productTags ProductTag[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("tags")
+}
+
+//
+// PRODUCT (Multilingual Fields)
+//
+model Product {
+  id Int @id @default(autoincrement())
+
+  // Multilingual Fields
+  name Json
+  slug String @unique
+  // shortDescription Json?  @map("short_description")
+  // longDescription  Json?  @map("long_description")
+
+  // Core Data
+  // price    Decimal       @default(0.00)
+  // currency String        @default("USD")
+  // status   ProductStatus @default(DRAFT)
+  stock Int @default(0) // Inventory count
+
+  // Relations
+  primaryCategoryId Int @map("primary_category_id")
+
+  category Category @relation(fields: [primaryCategoryId], references: [id])
+
+  tags           ProductTag[] // Pivot table for M:M Tag relation
+  reviews        Review[]
+  productVariant ProductVariant[]
+
+  // attributeValue AttributeValue[]
+
+  // Global File Storage
+  files FileAssociation[]
+
+  ratingAvg  Float? @map("rating_avg")
+  salesCount Int    @default(0) @map("sales_count")
+
+  // wishlists Wishlist[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("products")
+}
+
+model ProductVariant {
+  id   Int    @id @default(autoincrement())
+  name String
+  slug String @unique
+
+  isBaseVarient    Boolean @map("is_base_varient")
+  shortDescription Json?   @map("short_description")
+  longDescription  Json?   @map("long_description")
+
+  price    Decimal       @default(0.00)
+  currency String        @default("AED")
+  status   ProductStatus @default(DRAFT)
+  stock    Int           @default(0)
+  uom      ProductUom    @default(Nos)
+
+  categoryId Int @map("category_id")
+  productId  Int @map("product_id")
+
+  category Category @relation(fields: [categoryId], references: [id])
+  product  Product  @relation(fields: [productId], references: [id])
+
+  attributeValue AttributeValue[]
+
+  dimension String?
+
+  // Global File Storage
+  files FileAssociation[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("product_variants")
+}
+
+enum ProductUom {
+  Nos
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+}
+
+//
+// PRODUCT TAG PIVOT (M:M between Product and Tag)
+//
+model ProductTag {
+  id        Int @id @default(autoincrement())
+  productId Int @map("product_id")
+  tagId     Int @map("tag_id")
+
+  product Product @relation(fields: [productId], references: [id])
+  tag     Tag     @relation(fields: [tagId], references: [id])
+
+  @@unique([productId, tagId])
+  @@map("product_tags")
+}
+
+model CategoryAttribute {
+  id         Int    @id @default(autoincrement())
+  categoryId Int
+  name       String // e.g. "color", "size", "seats"
+  typeId     Int    @map("type_id") // CategoryAttributeType
+
+  categoryAttributeType CategoryAttributeType @relation(fields: [typeId], references: [id])
+  // For dropdown/select type filters values example: ["red","green"]
+  // options    Json?               // store allowed values
+
+  category Category         @relation(fields: [categoryId], references: [id])
+  values   AttributeValue[]
+
+  createdAt DateTime @default(now())
+}
+
+model CategoryAttributeType {
+  id   Int    @id @default(autoincrement())
+  name String @unique
+  slug String @unique
+
+  categoryAttribute          CategoryAttribute[]
+  categoryAttributeTypeValue CategoryAttributeTypeValue[]
+  createdAt                  DateTime                     @default(now()) @map("created_at")
+  updatedAt                  DateTime                     @updatedAt @map("updated_at")
+
+  @@map("category_attribute_types")
+}
+
+model CategoryAttributeTypeValue {
+  id             Int    @id @default(autoincrement())
+  name           String
+  slug           String
+  categoryTypeId Int
+
+  categoryAttributeType CategoryAttributeType @relation(fields: [categoryTypeId], references: [id])
+  createdAt             DateTime              @default(now()) @map("created_at")
+  updatedAt             DateTime              @updatedAt @map("updated_at")
+
+  @@unique([categoryTypeId, slug])
+  @@map("category_attribute_type_values")
+}
+
+model AttributeValue {
+  id               Int    @id @default(autoincrement())
+  categoryId       Int
+  // productId        Int
+  productVariantId Int
+  attributeId      Int
+  attribueValue    String
+
+  category       Category          @relation(fields: [categoryId], references: [id])
+  // product        Product           @relation(fields: [productId], references: [id])
+  productVariant ProductVariant    @relation(fields: [productVariantId], references: [id])
+  filter         CategoryAttribute @relation(fields: [attributeId], references: [id])
+
+  createdAt DateTime @default(now())
+}
+
+enum FilterType {
+  STRING
+  NUMBER
+  SELECT
+}
+
+// ----------------------------------------------------
+// IV. ASSETS & GLOBAL FILE STORAGE
+// ----------------------------------------------------
+
+//
+// FILE (Generic file storage for images, docs, etc.)
+//
+model File {
+  id          Int     @id @default(autoincrement())
+  storagePath String  @map("storage_path") // URL or file path
+  filename    String
+  fileSize    Int?    @map("file_size")
+  mimeType    String? @map("mime_type")
+  checksum    String?
+  uploadedBy  Int?    @map("uploaded_by")
+
+  // Relations
+  uploadedByUser User?             @relation("Uploader", fields: [uploadedBy], references: [id])
+  associations   FileAssociation[]
+
+  // INVERSE RELATIONS for Profile Images (Used by Option I. and II.)
+  userProfile     User?     @relation("UserProfileImage")
+  customerProfile Customer? @relation("CustomerProfileImage")
+
+  uploadedAt DateTime @default(now()) @map("uploaded_at")
+
+  @@map("files")
+}
+
+//
+// FILE ASSOCIATION (Global Pivot Table for Polymorphic Relations)
+// Links a File to any one specific entity (Product, Category, Review)
+//
+model FileAssociation {
+  id     Int @id @default(autoincrement())
+  fileId Int @map("file_id")
+
+  // --- ENTITY LINKS (Only ONE of these foreign keys should be non-NULL per record) ---
+  productId        Int? @map("product_id")
+  productVarientId Int? @map("product_varient_id")
+  categoryId       Int? @map("category_id")
+  reviewId         Int? @map("review_id")
+
+  // --- RELATION-SPECIFIC METADATA ---
+  isPrimary Boolean @default(false) @map("is_primary") // Is this the main image for the linked entity?
+  sortOrder Int     @default(0) @map("sort_order") // To control the display order of multiple images
+
+  // --- RELATIONS ---
+  file File @relation(fields: [fileId], references: [id])
+
+  product        Product?        @relation(fields: [productId], references: [id])
+  productVarient ProductVariant? @relation(fields: [productVarientId], references: [id])
+  category       Category?       @relation(fields: [categoryId], references: [id])
+  review         Review?         @relation(fields: [reviewId], references: [id])
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("file_associations")
+}
+
+// ----------------------------------------------------
+// V. CUSTOMER ENGAGEMENT
+// ----------------------------------------------------
+
+//
+// REVIEW (Links customer reviews to a product)
+//
+model Review {
+  id         Int          @id @default(autoincrement())
+  productId  Int          @map("product_id")
+  // Links to the Customer profile
+  customerId Int          @map("customer_id")
+  rating     Int
+  comment    String?
+  status     ReviewStatus @default(PUBLISHED)
+
+  // Global File Storage
+  files FileAssociation[]
+
+  product  Product  @relation(fields: [productId], references: [id])
+  // Links to the Customer model
+  customer Customer @relation("CustomerReviews", fields: [customerId], references: [id])
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("reviews")
+}
+
+enum ReviewStatus {
+  PUBLISHED
+  FLAGGED
+  REMOVED
+}
+
+//
+// WISHLIST (Tracks products saved by a customer)
+//
+model Wishlist {
+  id         Int @id @default(autoincrement())
+  // Links to the Customer profile
+  customerId Int @map("customer_id")
+  productId  Int @map("product_id")
+
+  // Links to the Customer model
+  customer Customer @relation("CustomerWishlists", fields: [customerId], references: [id])
+  // product  Product  @relation(fields: [productId], references: [id])
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([customerId, productId])
+  @@map("wishlists")
+}

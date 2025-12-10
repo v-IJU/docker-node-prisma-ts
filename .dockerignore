@@ -1,0 +1,9 @@
+node_modules
+npm-debug.log
+dist
+client/node_modules
+client/dist
+.git
+.env.development
+.env.production
+.DS_Store
